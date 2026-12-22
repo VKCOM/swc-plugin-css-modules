@@ -1,7 +1,6 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use path_absolutize::*;
 use swc_core::atoms::Wtf8Atom;
 use swc_core::ecma::ast::{Expr, ImportDecl, ImportSpecifier, Lit, MemberProp};
 use swc_core::ecma::atoms::Atom;
@@ -9,6 +8,7 @@ use swc_core::ecma::visit::{VisitMut, VisitMutWith};
 use swc_core::plugin::errors::HANDLER;
 
 use crate::generic_names::{Generator, Options};
+use crate::windows_paths::{absolutize, plugin_path};
 use crate::Config;
 
 /// Returns the full path to the file's directory.
@@ -36,13 +36,14 @@ pub struct Injector {
 
 impl Injector {
     pub fn new(cwd: &str, filepath: &str, config: Config) -> Self {
-        let context = PathBuf::from(if config.root.is_empty() {
-            cwd.to_string()
+        let cwd = plugin_path(cwd, Path::new(""));
+        let context = if config.root.is_empty() {
+            cwd
         } else {
-            config.root.clone()
-        });
+            plugin_path(&config.root, &cwd)
+        };
 
-        let dir = get_dir(context.clone(), PathBuf::from(filepath));
+        let dir = get_dir(context.clone(), plugin_path(filepath, &context));
 
         Self {
             dir,
@@ -60,12 +61,9 @@ impl Injector {
     }
 
     fn filepath_from_src(&self, src: &Wtf8Atom) -> PathBuf {
-        let path_buf = PathBuf::from(src.as_atom().expect("non-utf8 string").to_string());
+        let path_buf = plugin_path(src.as_atom().expect("non-utf8 string"), &self.dir);
 
-        let filepath = path_buf
-            .absolutize_from(self.dir.clone())
-            .unwrap()
-            .to_path_buf();
+        let filepath = absolutize(&path_buf, &self.dir).unwrap();
 
         if !filepath.has_root() {
             panic!(
@@ -223,5 +221,94 @@ impl VisitMut for Injector {
         // ↓ ↓ ↓ ↓ ↓ ↓
         // import "./Component.module.css";
         n.specifiers.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class_name(cwd: &str, root: &str, filename: &str, src: &str) -> String {
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        config.root = root.into();
+        let mut injector = Injector::new(cwd, filename, config);
+        let styles = Atom::from("styles");
+        injector.new_import(&styles, &src.into());
+        injector.generated_name(&styles, &"foo".into())
+    }
+
+    #[test]
+    fn equivalent_windows_paths_generate_the_same_class() {
+        let expected = class_name("/app", "", "src/index.ts", "./main.css");
+        for (cwd, root, filename, src) in [
+            (r"C:\app", "", "/app/src/index.ts", "./main.css"),
+            (r"C:\app", "", "src/index.ts", r"\app\src\main.css"),
+            (r"C:\app", "", "c:/app/src/index.ts", "./main.css"),
+            (r"c:\app", "", "src/index.ts", r"\\?\C:\app\src\main.css"),
+            ("C:/app", "", "src/index.ts", "/c:/app/src/main.css"),
+            (r"C:\work", "/app", "C:/app/src/index.ts", "./main.css"),
+        ] {
+            assert_eq!(
+                class_name(cwd, root, filename, src),
+                expected,
+                "{cwd} {root} {filename} {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn rooted_import_inherits_the_importing_files_drive() {
+        let name = |src| class_name("C:/app", "", "D:/app/src/index.ts", src);
+        assert_eq!(name("/app/src/main.css"), name("D:/app/src/main.css"));
+        assert_ne!(name("/app/src/main.css"), name("C:/app/src/main.css"));
+        assert_eq!(name("D:/app/src/main.css"), "hjA0crSvjGo-");
+    }
+
+    #[test]
+    fn parent_import_stops_at_the_drive_root() {
+        let name = |src| class_name("C:/app", "", "src/index.ts", src);
+        assert_eq!(name("../../../main.css"), name("C:/main.css"));
+
+        let config = serde_json::from_str(r#"{"generate_scoped_name":"[folder][name]"}"#).unwrap();
+        let injector = Injector::new("C:/app", "src/index.ts", config);
+        let filepath = injector.filepath_from_src(&"../../../main.css".into());
+        assert_eq!(injector.generator.generate("foo", filepath), "main");
+    }
+
+    #[test]
+    fn resolves_windows_css_imports() {
+        for filename in [r"src\hooks\index.ts", r"C:\app\src\hooks\index.ts"] {
+            let config = serde_json::from_str("{}").unwrap();
+            let injector = Injector::new(r"C:\app", filename, config);
+            assert_eq!(
+                injector.filepath_from_src(&"../styles/main.css".into()),
+                PathBuf::from(if cfg!(windows) {
+                    "C:/app/src/styles/main.css"
+                } else {
+                    "/C:/app/src/styles/main.css"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn equivalent_unc_paths_generate_the_same_class() {
+        let name = |src| class_name(r"\\server\share\app", "", "src/index.ts", src);
+        assert_eq!(
+            name(r"\\?\UNC\server\share\app\src\main.css"),
+            name("./main.css")
+        );
+        assert_eq!(name("/app/src/main.css"), name("./main.css"));
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn preserves_literal_backslashes_in_unix_paths() {
+        let config = serde_json::from_str("{}").unwrap();
+        let injector = Injector::new("/app", "src/index.ts", config);
+        assert_eq!(
+            injector.filepath_from_src(&r"./assets\theme.css".into()),
+            PathBuf::from(r"/app/src/assets\theme.css")
+        );
     }
 }

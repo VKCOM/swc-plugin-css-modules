@@ -6,6 +6,7 @@ use std::{env, path::PathBuf};
 use crate::loader_utils::interpolate::{
     interpolate_name, LoaderContext, Options as LoaderUtilsOptions,
 };
+use crate::windows_paths::{hash_path, volume};
 
 pub struct Options {
     pub context: PathBuf,
@@ -48,9 +49,15 @@ impl Generator {
     /// # Examples
     ///
     /// ```
-    /// use swc_plugin_css_modules::generic_names::Generator;
+    /// use swc_plugin_css_modules::generic_names::{Generator, Options};
     ///
-    /// let generator = Generator::new("[name]__[local]___[hash:base64:5]");
+    /// let generator = Generator::new_with_options(
+    ///     "[name]__[local]___[hash:base64:5]",
+    ///     Options {
+    ///         context: "/home/user/projects/app/src".into(),
+    ///         ..Default::default()
+    ///     },
+    /// );
     ///
     /// assert_eq!(
     ///     generator.generate("foo", "/case/source.css".into()),
@@ -60,16 +67,25 @@ impl Generator {
     pub fn generate(&self, local_name: &str, filepath: PathBuf) -> String {
         let name = self.pattern.replace("[local]", local_name);
 
-        let absolute_path = pathdiff::diff_paths(filepath.clone(), &self.options.context)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .replace('\\', r"/");
+        // On Windows a rooted path like /case/source.css inherits the context drive.
+        let filepath = if filepath.has_root() && !filepath.is_absolute() {
+            self.options.context.join(filepath)
+        } else {
+            filepath
+        };
 
-        let content = format!(
-            "{}{}\x00{}",
-            self.options.hash_prefix, absolute_path, local_name
-        );
+        let path = hash_path(&filepath, &self.options.context);
+
+        let content = format!("{}{}\x00{}", self.options.hash_prefix, path, local_name);
+
+        // A synthetic WASI volume component is never a [folder] value.
+        let filepath = if cfg!(windows) {
+            filepath
+        } else if let Some((_, tail)) = filepath.to_str().and_then(volume) {
+            PathBuf::from(tail)
+        } else {
+            filepath
+        };
 
         let generic_name = interpolate_name(
             LoaderContext {
@@ -114,6 +130,23 @@ mod tests {
         let generator = Generator::new(PATTERN);
 
         assert_eq!(generator.generate("foo", filepath()), "source__foo___VihAC");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rooted_path_inherits_context_drive() {
+        let generator = Generator::new_with_options(
+            PATTERN,
+            Options {
+                context: r"C:\home\user\projects\app\src".into(),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            generator.generate("foo", "/case/source.css".into()),
+            "source__foo___pdq35"
+        );
     }
 
     #[test]
