@@ -299,6 +299,18 @@ mod tests {
             name("./main.css")
         );
         assert_eq!(name("/app/src/main.css"), name("./main.css"));
+        assert_eq!(name(r"\\SERVER\share\app\src\main.css"), name("./main.css"));
+        assert_eq!(name(r"\\server\SHARE\app\src\main.css"), name("./main.css"));
+        assert_ne!(name(r"\\server\other\app\src\main.css"), name("./main.css"));
+        assert_eq!(
+            class_name(
+                r"\\server\Проект\app",
+                "",
+                "src/index.ts",
+                r"\\SERVER\проект\app\src\main.css"
+            ),
+            name("./main.css")
+        );
     }
 
     #[test]

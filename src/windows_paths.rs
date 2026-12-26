@@ -98,15 +98,24 @@ pub(crate) fn absolutize(path: &Path, base: &Path) -> io::Result<PathBuf> {
 pub(crate) fn hash_path(path: &Path, base: &Path) -> String {
     let file = path.to_str().map(with_slashes);
     let context = base.to_str().map(with_slashes);
-    if let (Some((file_volume, tail)), Some((base_volume, _))) = (
+    let (path, base) = if let (Some((file_volume, tail)), Some((base_volume, base_tail))) = (
         file.as_deref().and_then(volume),
         context.as_deref().and_then(volume),
     ) {
         // Windows has no relative path between two volumes.
-        if file_volume != base_volume {
+        if !file_volume.eq_ignore_ascii_case(base_volume)
+            && file_volume.to_lowercase() != base_volume.to_lowercase()
+        {
             return format!("{file_volume}{tail}");
         }
-    }
+        // Exclude the volume so pathdiff cannot compare its spelling again.
+        (
+            Path::new(tail.trim_start_matches('/')),
+            Path::new(base_tail.trim_start_matches('/')),
+        )
+    } else {
+        (path, base)
+    };
 
     pathdiff::diff_paths(path, base)
         .unwrap()
