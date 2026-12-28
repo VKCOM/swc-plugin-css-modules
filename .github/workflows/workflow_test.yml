@@ -41,6 +41,16 @@ jobs:
           path: |
             lcov.info
 
+  test_windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Run tests
+        run: cargo test --locked --all-features
+
   deploy_test_coverage:
     needs: test
     runs-on: ubuntu-latest

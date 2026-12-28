@@ -2,6 +2,7 @@ mod config;
 pub mod generic_names;
 mod injector;
 pub mod loader_utils;
+mod windows_paths;
 
 pub use config::Config;
 pub use injector::Injector;
